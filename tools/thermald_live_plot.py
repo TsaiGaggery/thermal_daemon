@@ -16,9 +16,7 @@ Every --interval seconds it reads:
 and updates a window with two charts on one time axis: temperatures on
 top, power and the limits below (they have different units, so they
 don't share an axis). Each line is labelled at its end with its current
-value. The power axis fits the package power; a limit far above it (e.g.
-PL2 at idle) is labelled at the top edge with an arrow instead of
-flattening the power line (--power-scale limits fits all three). A line per sample is also printed (--quiet to stop it), and
+value. A line per sample is also printed (--quiet to stop it), and
 --csv keeps every sample.
 
 energy_uj is readable by root only, so run it with sudo; -E keeps
@@ -167,7 +165,7 @@ def fmt(v, unit):
 
 
 class Plot:
-    def __init__(self, zones, rapl, window, save, power_scale="package"):
+    def __init__(self, zones, rapl, window, save):
         import matplotlib
         if save:
             matplotlib.use("Agg")
@@ -176,7 +174,6 @@ class Plot:
         self.plt = plt
         self.window = window
         self.save = save
-        self.power_scale = power_scale
         self.names = [n for n, _ in zones]
         plt.rcParams["lines.solid_capstyle"] = "round"
         plt.rcParams["lines.solid_joinstyle"] = "round"
@@ -272,40 +269,19 @@ class Plot:
             self.top.set_ylim(lo - pad, hi + pad)
             self.place_end_labels(self.top, items, (hi - lo) + 2 * pad)
 
-        series = []
+        items, watts = [], []
         for line, key, label, color in ((self.power_line, "power", "package", SERIES[0]),
                                         (self.pl1_line, "pl1", "PL1", SERIES[1]),
                                         (self.pl2_line, "pl2", "PL2", SERIES[2])):
             pts = [(s["t"], s[key]) for s in shown if s[key] is not None]
             line.set_data([p[0] for p in pts], [p[1] for p in pts])
             if pts:
-                series.append((key, pts, label, color))
-        power = [p[1] for key, pts, _, _ in series if key == "power" for p in pts]
-        limits = [p[1] for key, pts, _, _ in series if key != "power" for p in pts]
-        if power and self.power_scale == "package":
-            # Fit the package power; a limit far above it would flatten
-            # the power line, so it is only labelled at the top edge
-            top = max(max(power) * 1.25, 5.0)
-            if limits and max(limits) <= top * 1.6:
-                top = max(top, max(limits) * 1.08)
-        elif power or limits:
-            top = max(power + limits) * 1.12 or 1
-        else:
-            top = None
-        if top:
+                watts += [p[1] for p in pts]
+                items.append((pts[-1][0], pts[-1][1], label, "%.1f" % pts[-1][1],
+                              color))
+        if watts:
+            top = max(watts) * 1.12 or 1
             self.bottom.set_ylim(0, top)
-            items, above = [], []
-            for key, pts, label, color in series:
-                x, y = pts[-1]
-                if y > top:
-                    above.append((x, label, y, color))
-                else:
-                    items.append((x, y, label, "%.1f" % y, color))
-            if above:
-                # Limits off the scale: one label at the top edge
-                items.append((above[0][0], top * 0.97,
-                              ", ".join("%s %.1f" % (l, y) for _, l, y, _ in above),
-                              "↑", above[-1][3]))
             self.place_end_labels(self.bottom, items, top)
 
         self.bottom.set_xlim(t_start, max(t_start + 10, t_end) + 0.06 * self.window)
@@ -334,10 +310,6 @@ def main():
                     "up to %d)" % MAX_ZONES)
     ap.add_argument("--domain", choices=("auto", "mmio", "msr"), default="auto",
                     help="RAPL domain for power and limits (default: MMIO if present)")
-    ap.add_argument("--power-scale", choices=("package", "limits"), default="package",
-                    help="power axis: fit the package power, limits far above it "
-                    "are only labelled at the top edge (package, default), or "
-                    "fit everything including PL1/PL2 (limits)")
     ap.add_argument("--csv", help="also write every sample to this file")
     ap.add_argument("--save", help="no window: rewrite this PNG at every update")
     ap.add_argument("--no-plot", action="store_true", help="print only")
@@ -361,7 +333,7 @@ def main():
     plot = None
     if not args.no_plot:
         try:
-            plot = Plot(zones, rapl, args.window, args.save, args.power_scale)
+            plot = Plot(zones, rapl, args.window, args.save)
         except ImportError:
             sys.exit("Needs python3-matplotlib (or use --no-plot)")
         except Exception as e:      # no display
